@@ -1,7 +1,6 @@
 package org.fossify.contacts.dialogs
 
 import androidx.appcompat.app.AlertDialog
-import org.fossify.commons.dialogs.FilePickerDialog
 import org.fossify.commons.extensions.*
 import org.fossify.commons.helpers.ContactsHelper
 import org.fossify.commons.helpers.ensureBackgroundThread
@@ -11,15 +10,13 @@ import org.fossify.contacts.R
 import org.fossify.contacts.activities.SimpleActivity
 import org.fossify.contacts.adapters.FilterContactSourcesAdapter
 import org.fossify.contacts.databinding.DialogExportContactsBinding
-import org.fossify.contacts.extensions.config
-import java.io.File
+import org.fossify.contacts.helpers.backupTimestamp
 
 class ExportContactsDialog(
-    val activity: SimpleActivity, val path: String, val hidePath: Boolean,
-    private val callback: (file: File, ignoredContactSources: HashSet<String>) -> Unit
+    private val activity: SimpleActivity,
+    private val callback: (filename: String, ignoredContactSources: HashSet<String>) -> Unit
 ) {
     private var ignoreClicks = false
-    private var realPath = if (path.isEmpty()) activity.internalStoragePath else path
     private var contactSources = ArrayList<ContactSource>()
     private var contacts = ArrayList<Contact>()
     private var isContactSourcesReady = false
@@ -27,20 +24,8 @@ class ExportContactsDialog(
 
     init {
         val binding = DialogExportContactsBinding.inflate(activity.layoutInflater).apply {
-            exportContactsFolder.setText(activity.humanizePath(realPath))
-            exportContactsFilename.setText("contacts_${activity.getCurrentFormattedDateTime()}")
-
-            if (hidePath) {
-                exportContactsFolderHint.beGone()
-            } else {
-                exportContactsFolder.setOnClickListener {
-                    activity.hideKeyboard(exportContactsFilename)
-                    FilePickerDialog(activity, realPath, false, showFAB = true) {
-                        exportContactsFolder.setText(activity.humanizePath(it))
-                        realPath = it
-                    }
-                }
-            }
+            exportContactsFolder.setText("Download/Fossify")
+            exportContactsFilename.setText("contacts_${backupTimestamp()}")
 
             ContactsHelper(activity).getContactSources { contactSources ->
                 contactSources.mapTo(this@ExportContactsDialog.contactSources) { it.copy() }
@@ -69,21 +54,14 @@ class ExportContactsDialog(
                         when {
                             filename.isEmpty() -> activity.toast(org.fossify.commons.R.string.empty_name)
                             filename.isAValidFilename() -> {
-                                val file = File(realPath, "$filename.vcf")
-                                if (!hidePath && file.exists()) {
-                                    activity.toast(org.fossify.commons.R.string.name_taken)
-                                    return@setOnClickListener
-                                }
-
                                 ignoreClicks = true
                                 ensureBackgroundThread {
-                                    activity.config.lastExportPath = file.absolutePath.getParentPath()
                                     val selectedSources = (binding.exportContactsList.adapter as FilterContactSourcesAdapter).getSelectedContactSources()
                                     val ignoredSources = contactSources
                                         .filter { !selectedSources.contains(it) }
                                         .map { it.getFullIdentifier() }
                                         .toHashSet()
-                                    callback(file, ignoredSources)
+                                    callback("$filename.vcf", ignoredSources)
                                     alertDialog.dismiss()
                                 }
                             }

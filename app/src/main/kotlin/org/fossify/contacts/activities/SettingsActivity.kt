@@ -18,19 +18,16 @@ import org.fossify.contacts.dialogs.ManageVisibleFieldsDialog
 import org.fossify.contacts.dialogs.ManageVisibleTabsDialog
 import org.fossify.contacts.extensions.*
 import org.fossify.contacts.helpers.VcfExporter
-import java.io.OutputStream
+import org.fossify.contacts.helpers.writeBackup
 import java.util.Locale
 import kotlin.system.exitProcess
 
 class SettingsActivity : SimpleActivity() {
     companion object {
         private const val PICK_IMPORT_SOURCE_INTENT = 1
-        private const val PICK_EXPORT_FILE_INTENT = 2
     }
 
     private val binding by viewBinding(ActivitySettingsBinding::inflate)
-
-    private var ignoredExportContactSources = HashSet<String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -326,54 +323,44 @@ class SettingsActivity : SimpleActivity() {
 
     private fun tryExportContacts() {
         if (isQPlus()) {
-            ExportContactsDialog(this, config.lastExportPath, true) { file, ignoredContactSources ->
-                ignoredExportContactSources = ignoredContactSources
-
-                Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                    type = "text/x-vcard"
-                    putExtra(Intent.EXTRA_TITLE, file.name)
-                    addCategory(Intent.CATEGORY_OPENABLE)
-
-                    try {
-                        startActivityForResult(this, PICK_EXPORT_FILE_INTENT)
-                    } catch (e: ActivityNotFoundException) {
-                        toast(org.fossify.commons.R.string.no_app_found, Toast.LENGTH_LONG)
-                    } catch (e: Exception) {
-                        showErrorToast(e)
-                    }
-                }
-            }
+            showContactsBackupDialog()
         } else {
-            handlePermission(PERMISSION_WRITE_STORAGE) {
-                if (it) {
-                    ExportContactsDialog(this, config.lastExportPath, false) { file, ignoredContactSources ->
-                        getFileOutputStream(file.toFileDirItem(this), true) {
-                            exportContactsTo(ignoredContactSources, it)
-                        }
-                    }
-                }
+            handlePermission(PERMISSION_WRITE_STORAGE) { granted ->
+                if (granted) showContactsBackupDialog()
             }
         }
     }
 
-    private fun exportContactsTo(ignoredContactSources: HashSet<String>, outputStream: OutputStream?) {
-        ContactsHelper(this).getContacts(true, false, ignoredContactSources) { contacts ->
-            if (contacts.isEmpty()) {
-                toast(org.fossify.commons.R.string.no_entries_for_exporting)
-            } else {
-                VcfExporter().exportContacts(
-                    context = this,
-                    outputStream = outputStream,
-                    contacts = contacts,
-                    showExportingToast = true
-                ) { result ->
-                    toast(
-                        when (result) {
-                            VcfExporter.ExportResult.EXPORT_OK -> org.fossify.commons.R.string.exporting_successful
-                            VcfExporter.ExportResult.EXPORT_PARTIAL -> org.fossify.commons.R.string.exporting_some_entries_failed
-                            else -> org.fossify.commons.R.string.exporting_failed
+    private fun showContactsBackupDialog() {
+        ExportContactsDialog(this) { filename, ignoredContactSources ->
+            ContactsHelper(this).getContacts(true, false, ignoredContactSources) { contacts ->
+                if (contacts.isEmpty()) {
+                    toast(org.fossify.commons.R.string.no_entries_for_exporting)
+                    return@getContacts
+                }
+
+                ensureBackgroundThread {
+                    try {
+                        var result = VcfExporter.ExportResult.EXPORT_FAIL
+                        val saved = writeBackup(filename, "text/x-vcard") { output ->
+                            VcfExporter().exportContacts(
+                                context = this,
+                                outputStream = output,
+                                contacts = contacts,
+                                showExportingToast = true
+                            ) { result = it }
+                            result != VcfExporter.ExportResult.EXPORT_FAIL
                         }
-                    )
+                        toast(
+                            when {
+                                !saved -> org.fossify.commons.R.string.exporting_failed
+                                result == VcfExporter.ExportResult.EXPORT_PARTIAL -> org.fossify.commons.R.string.exporting_some_entries_failed
+                                else -> org.fossify.commons.R.string.exporting_successful
+                            }
+                        )
+                    } catch (e: Exception) {
+                        showErrorToast(e)
+                    }
                 }
             }
         }
@@ -383,13 +370,6 @@ class SettingsActivity : SimpleActivity() {
         super.onActivityResult(requestCode, resultCode, resultData)
         if (requestCode == PICK_IMPORT_SOURCE_INTENT && resultCode == Activity.RESULT_OK && resultData?.data != null) {
             tryImportContactsFromFile(resultData.data!!) {}
-        } else if (requestCode == PICK_EXPORT_FILE_INTENT && resultCode == Activity.RESULT_OK && resultData?.data != null) {
-            try {
-                val outputStream = contentResolver.openOutputStream(resultData.data!!)
-                exportContactsTo(ignoredExportContactSources, outputStream)
-            } catch (e: Exception) {
-                showErrorToast(e)
-            }
         }
     }
 }

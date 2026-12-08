@@ -6,6 +6,7 @@ import android.provider.ContactsContract.CommonDataKinds.Event
 import android.provider.ContactsContract.CommonDataKinds.Im
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.ContactsContract.CommonDataKinds.StructuredPostal
+import android.telephony.PhoneNumberUtils
 import androidx.core.net.toUri
 import ezvcard.Ezvcard
 import ezvcard.VCard
@@ -20,6 +21,7 @@ import org.fossify.commons.models.contacts.Contact
 import org.fossify.contacts.helpers.VcfExporter.ExportResult.EXPORT_FAIL
 import java.io.OutputStream
 import java.time.LocalDate
+import java.util.Locale
 
 class VcfExporter {
     enum class ExportResult {
@@ -204,9 +206,11 @@ class VcfExporter {
                 contactsExported++
             }
 
-            Ezvcard.write(cards).version(version).go(outputStream)
+            Ezvcard.write(mergeDuplicateCards(cards)).version(version).go(outputStream)
         } catch (e: Exception) {
             context.showErrorToast(e)
+            callback(EXPORT_FAIL)
+            return
         }
 
         callback(
@@ -216,6 +220,55 @@ class VcfExporter {
                 else -> ExportResult.EXPORT_OK
             }
         )
+    }
+
+    private data class ContactIdentity(val name: String, val phones: Set<String>, val emails: Set<String>)
+
+    private fun mergeDuplicateCards(cards: List<VCard>): List<VCard> {
+        val uniqueCards = ArrayList<VCard>()
+        val exactCards = HashSet<List<VCardProperty>>()
+        val cardsByIdentity = HashMap<ContactIdentity, VCard>()
+
+        for (card in cards) {
+            // Snapshot the properties because the exported card can gain fields from other sources.
+            if (!exactCards.add(card.properties.toList())) continue
+
+            val name = card.formattedName.value.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
+            val phones = card.telephoneNumbers.mapNotNull { number ->
+                val text = number.text ?: return@mapNotNull null
+                PhoneNumberUtils.normalizeNumber(text).takeIf { it.isNotEmpty() }
+            }.toSet()
+            val emails = card.emails.map { it.value.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
+
+            // A name alone is ambiguous. Require matching ways to reach the person as well.
+            if (name.isEmpty() || (phones.isEmpty() && emails.isEmpty())) {
+                uniqueCards.add(card)
+                continue
+            }
+
+            val existing = cardsByIdentity.putIfAbsent(ContactIdentity(name, phones, emails), card)
+            if (existing == null) {
+                uniqueCards.add(card)
+            } else {
+                mergeCardProperties(existing, card)
+            }
+        }
+        return uniqueCards
+    }
+
+    private fun mergeCardProperties(existing: VCard, duplicate: VCard) {
+        val existingProperties = existing.properties.toMutableSet()
+        for (property in duplicate.properties) {
+            when (property) {
+                is FormattedName, is StructuredName -> Unit
+                is Categories -> {
+                    val categories = Categories()
+                    categories.values.addAll((existing.categories?.values.orEmpty() + property.values).distinct())
+                    existing.categories = categories
+                }
+                else -> if (existingProperties.add(property)) existing.addProperty(property)
+            }
+        }
     }
 
     private fun getPhoneNumberTypeLabel(type: Int, label: String) = when (type) {
