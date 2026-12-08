@@ -11,3 +11,8 @@ keystore.properties
 fastlane/fastlane.json
 fastlane/report.xml
 .kotlin/
+
+# Android build outputs
+*.apk
+.cxx/
+.externalNativeBuild/
